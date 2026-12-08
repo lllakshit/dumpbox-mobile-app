@@ -131,6 +131,11 @@ class PlannerEngine extends ChangeNotifier {
     if (l != null) _lists = (jsonDecode(l) as List).map((x) => PlannerList.fromJson(x as Map<String, dynamic>)).toList();
     final p = await store.meta('prefs');
     if (p != null) prefs = PlannerPrefs.fromJson(jsonDecode(p) as Map<String, dynamic>);
+    // Entries saved by an older version lack the Startup HQ fields: read everything from the server once more.
+    if (await store.meta('entry_fields') != '2') {
+      await store.setMeta('since', null);
+      await store.setMeta('entry_fields', '2');
+    }
     notifyListeners();
   }
 
@@ -152,14 +157,20 @@ class PlannerEngine extends ChangeNotifier {
       'time_zone': body['time_zone'] ?? localZoneName,
       'list_id': body['list_id'] ?? defaultListId(kind),
     };
+    // A startup task with no list of its own is filed by the server in that startup's list, so none is sent.
+    final startupTask = kind == 'task' && (body['startup_id'] != null || body['project_id'] != null);
+    final status = body['work_status'] as String?;
+    final done = body['completed'] == true || (startupTask && (status == 'completed' || status == 'cancelled'));
     final e = Entry.fromJson({
       ...payload,
       'version': 0,
       'created_at': now,
       'updated_at': now,
-      'completed_at': body['completed'] == true ? now : null,
+      'completed_at': done ? now : null,
+      if (startupTask) 'work_status': status ?? (done ? 'completed' : 'todo'),
       'position': body['position'] ?? DateTime.now().millisecondsSinceEpoch / 1000,
     });
+    if (startupTask && body['list_id'] == null) payload.remove('list_id');
     _entries[id] = e;
     await store.putEntries([e]);
     await store.enqueue(id, 'POST', '/v1/planner/entries', payload);

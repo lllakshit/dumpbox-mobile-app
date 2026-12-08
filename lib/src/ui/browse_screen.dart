@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
 
 import '../api.dart';
+import '../hq/ui/hq_home_screen.dart';
 import '../models.dart';
+import '../planner/planner_engine.dart';
 import '../sync_engine.dart';
 import 'feed_screen.dart';
 
-/// Smart views, pinned/starred/archive/trash, collections and tags.
+/// Startup HQ, smart views, pinned/starred/archive/trash, collections and tags.
 class BrowseScreen extends StatefulWidget {
-  const BrowseScreen({super.key, required this.engine});
+  const BrowseScreen({super.key, required this.engine, required this.planner});
   final SyncEngine engine;
+  final PlannerEngine planner;
 
   @override
   State<BrowseScreen> createState() => _BrowseScreenState();
@@ -84,6 +87,21 @@ class _BrowseScreenState extends State<BrowseScreen> {
         onRefresh: _load,
         child: ListView(
           children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: Card(
+                color: c.primaryContainer,
+                clipBehavior: Clip.antiAlias,
+                child: ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  leading: Icon(Icons.rocket_launch, color: c.onPrimaryContainer),
+                  title: Text('Startup HQ', style: TextStyle(fontWeight: FontWeight.w700, color: c.onPrimaryContainer)),
+                  subtitle: Text('Your startups, tasks, customers and money', style: TextStyle(color: c.onPrimaryContainer)),
+                  trailing: Icon(Icons.chevron_right, color: c.onPrimaryContainer),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => HqHomeScreen(api: widget.engine.api, planner: widget.planner, sync: widget.engine))),
+                ),
+              ),
+            ),
             header('Smart views'),
             for (final t in ItemType.values) ListTile(leading: Icon(icons[t]), title: Text(t.label), onTap: () => _open(TypeView(t))),
             header('Quick'),

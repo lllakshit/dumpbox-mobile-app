@@ -69,13 +69,16 @@ bool isOverdue(Entry e) {
 /// Quick add: types like "Dentist tomorrow 5pm remind me 1h before". Read by the server's parser when online;
 /// offline it is saved with just the title (and the chosen day for events).
 class QuickAddField extends StatefulWidget {
-  const QuickAddField({super.key, required this.engine, required this.kind, this.listId, this.parentId, this.day, this.hint});
+  const QuickAddField({super.key, required this.engine, required this.kind, this.listId, this.parentId, this.day, this.hint, this.extra});
   final PlannerEngine engine;
   final String kind;
   final String? listId;
   final String? parentId;
   final String? day;
   final String? hint;
+
+  /// Extra fields for the new task (a startup's task list sends its startup_id). Always makes a task.
+  final Map<String, dynamic>? extra;
 
   @override
   State<QuickAddField> createState() => _QuickAddFieldState();
@@ -96,14 +99,17 @@ class _QuickAddFieldState extends State<QuickAddField> {
     if (text.isEmpty || _busy) return;
     setState(() => _busy = true);
     final messenger = ScaffoldMessenger.of(context);
-    final body = await quickBody(widget.engine, text, widget.kind, day: widget.day, listId: widget.listId);
+    final body = await quickBody(widget.engine, text, widget.kind, day: widget.day, listId: widget.listId, taskOnly: widget.extra != null);
     if (widget.parentId != null) body['parent_id'] = widget.parentId;
+    body.addAll(widget.extra ?? const {});
     final e = await widget.engine.create(body);
     _c.clear();
     if (mounted) setState(() => _busy = false);
     final when = dueLabel(e);
     messenger.showSnackBar(SnackBar(
       content: Text('Added ${e.isEvent ? 'event' : 'task'}: ${e.title}${when.isEmpty ? '' : ' · $when'}${e.repeats ? ' · repeats' : ''}'),
+      // In a startup's task list it must not sit on the "New task" button; elsewhere it behaves as before.
+      persist: widget.extra == null,
       action: SnackBarAction(
         label: 'Edit',
         onPressed: () {
@@ -132,7 +138,7 @@ class _QuickAddFieldState extends State<QuickAddField> {
 }
 
 /// Text → request body. Online: the server reads dates, times, repeats, reminders, places and #lists.
-Future<Map<String, dynamic>> quickBody(PlannerEngine engine, String text, String kind, {String? day, String? listId}) async {
+Future<Map<String, dynamic>> quickBody(PlannerEngine engine, String text, String kind, {String? day, String? listId, bool taskOnly = false}) async {
   Map<String, dynamic> body;
   try {
     final r = await engine.api.request('POST', '/v1/planner/parse', body: {
@@ -143,6 +149,11 @@ Future<Map<String, dynamic>> quickBody(PlannerEngine engine, String text, String
       'default_event_minutes': engine.prefs.defaultEventMinutes,
     });
     final e = Map<String, dynamic>.from(r['entry'] as Map);
+    if (taskOnly && e['kind'] == 'event') {
+      e['kind'] = 'task';
+      e.remove('end_at');
+      e.remove('end_date');
+    }
     final listName = e.remove('list_name') as String?;
     final hasDate = e['start_at'] != null || e['start_date'] != null;
     body = {

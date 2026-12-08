@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../hq/hq_models.dart';
 import '../email/email_models.dart';
 import '../email/ui/email_screen.dart';
 import '../models.dart';
@@ -85,9 +86,11 @@ class _HomeShellState extends State<HomeShell> {
       EmailScreen(api: widget.engine.api, planner: widget.planner, hub: widget.emailHub, active: _tab == 2),
       TrackerScreen(api: widget.engine.api, hub: widget.trackerHub, active: _tab == 3),
       SearchScreen(engine: widget.engine),
-      BrowseScreen(engine: widget.engine),
+      BrowseScreen(engine: widget.engine, planner: widget.planner),
       SettingsScreen(engine: widget.engine, planner: widget.planner, email: widget.email, onSignOut: widget.onSignOut),
     ];
+    // The task editor reaches captures through this (it is only handed the planner).
+    hqCacheFor(widget.engine.api).sync = widget.engine;
     return PlannerScope(
       engine: widget.planner,
       child: Scaffold(
