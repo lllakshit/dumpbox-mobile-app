@@ -84,6 +84,12 @@ class Entry {
     this.position = 0,
     this.sourceItemId,
     this.externalId,
+    this.startupId,
+    this.projectId,
+    this.workStatus,
+    this.priority,
+    this.plannedStart,
+    this.labels = const [],
     this.deletedAt,
     this.version = 0,
     required this.createdAt,
@@ -118,6 +124,18 @@ class Entry {
   final double position;
   final String? sourceItemId;
   final String? externalId;
+
+  /// Startup HQ (tasks only). [workStatus] is set only while the task belongs to a startup.
+  final String? startupId;
+  final String? projectId;
+  final String? workStatus;
+
+  /// low | medium | high | urgent
+  final String? priority;
+
+  /// "YYYY-MM-DD"
+  final String? plannedStart;
+  final List<String> labels;
   final DateTime? deletedAt;
 
   /// 0 means "made on this device, not confirmed by the server yet".
@@ -155,6 +173,12 @@ class Entry {
         position: (j['position'] as num?)?.toDouble() ?? 0,
         sourceItemId: j['source_item_id'] as String?,
         externalId: j['external_id'] as String?,
+        startupId: j['startup_id'] as String?,
+        projectId: j['project_id'] as String?,
+        workStatus: j['work_status'] as String?,
+        priority: j['priority'] as String?,
+        plannedStart: j['planned_start'] as String?,
+        labels: ((j['labels'] as List?) ?? const []).cast<String>(),
         deletedAt: _instant(j['deleted_at']),
         version: (j['version'] as num?)?.toInt() ?? 0,
         createdAt: _instant(j['created_at']) ?? DateTime.now().toUtc(),
@@ -184,6 +208,12 @@ class Entry {
         'position': position,
         'source_item_id': sourceItemId,
         'external_id': externalId,
+        'startup_id': startupId,
+        'project_id': projectId,
+        'work_status': workStatus,
+        'priority': priority,
+        'planned_start': plannedStart,
+        'labels': labels,
         'deleted_at': deletedAt?.toUtc().toIso8601String(),
         'version': version,
         'created_at': createdAt.toUtc().toIso8601String(),
@@ -194,15 +224,51 @@ class Entry {
   Entry applyPatch(Map<String, dynamic> p) {
     final j = toJson();
     for (final k in p.keys) {
-      if (k == 'completed') {
-        j['completed_at'] = p[k] == true ? (completedAt ?? DateTime.now().toUtc()).toIso8601String() : null;
-      } else if (k == 'deleted') {
+      if (k == 'deleted') {
         j['deleted_at'] = p[k] == true ? DateTime.now().toUtc().toIso8601String() : null;
-      } else if (k != 'base_version') {
+      } else if (k != 'base_version' && k != 'completed') {
         j[k] = p[k];
       }
     }
+    // As on the server: a status stands for the done tick when the request has no tick of its own.
+    final status = p['work_status'] as String?;
+    var done = p['completed'] as bool?;
+    if (done == null && status == 'completed') done = true;
+    if (done == null && status != null && status != 'cancelled' && completedAt != null) done = false;
+    if (done != null) j['completed_at'] = done ? (completedAt ?? DateTime.now().toUtc()).toIso8601String() : null;
+    if (status == 'cancelled') {
+      j['rrule'] = null;
+      j['exdates'] = <String>[];
+    }
+    _followHqRules(j);
     return Entry.fromJson(j);
+  }
+
+  /// The rules the database applies to a task's startup, project and status, so the phone shows the same at once.
+  /// Personal tasks have none of the three and are left alone.
+  void _followHqRules(Map<String, dynamic> j) {
+    if (j['kind'] != 'task') {
+      j['startup_id'] = j['project_id'] = j['work_status'] = null;
+      return;
+    }
+    // Moved to another startup (or unlinked): the old project no longer applies.
+    if (j['startup_id'] != startupId && j['project_id'] == projectId) j['project_id'] = null;
+    if (j['startup_id'] == null) {
+      j['work_status'] = null;
+      return;
+    }
+    final open = j['completed_at'] == null;
+    final status = j['work_status'] as String?;
+    final closed = status == 'completed' || status == 'cancelled';
+    if (status == null) {
+      j['work_status'] = open ? 'todo' : 'completed';
+    } else if (status != workStatus) {
+      j['completed_at'] = closed ? (j['completed_at'] ?? DateTime.now().toUtc().toIso8601String()) : null;
+    } else if (!open && completedAt == null && !closed) {
+      j['work_status'] = 'completed';
+    } else if (open && completedAt != null && closed) {
+      j['work_status'] = 'todo';
+    }
   }
 }
 

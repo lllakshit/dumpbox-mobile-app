@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../../hq/hq_models.dart';
+import '../../hq/ui/hq_extras.dart';
+import '../../hq/ui/hq_widgets.dart' show HqEnv;
 import '../planner_engine.dart';
 import '../planner_models.dart';
 import '../recurrence.dart';
@@ -56,6 +59,17 @@ class _EntryEditorState extends State<EntryEditor> {
   bool _done = false;
   bool _busy = false;
   late final String _tz;
+
+  // Tasks only. _status stays null until a status is picked, so the Done switch keeps working alone.
+  final _labels = TextEditingController();
+  String? _startupId;
+  String? _projectId;
+  String? _status;
+  String? _priority;
+  String? _plannedStart;
+  List<HqRecord> _projects = const [];
+  bool _listPicked = false;
+  bool _startupsAsked = false;
 
   PlannerEngine get engine => widget.engine;
   bool get _isNew => widget.entry == null;
@@ -120,6 +134,79 @@ class _EntryEditorState extends State<EntryEditor> {
     _color = e?.color;
     _starred = e?.starred ?? false;
     _done = e?.isDone ?? false;
+    _startupId = e?.startupId;
+    _projectId = e?.projectId;
+    _priority = e?.priority;
+    _plannedStart = e?.plannedStart;
+    _labels.text = e?.labels.join(', ') ?? '';
+    if (_kind == 'task') _loadHq();
+  }
+
+  /// Startups and projects to choose from. Offline, whatever was seen last (the task keeps its links either way).
+  Future<void> _loadHq() async {
+    final cache = hqCacheFor(engine.api);
+    if (cache.schema == null && widget.entry?.startupId != null) {
+      engine.api.hqSchema().then((schema) {
+        cache.schema = schema;
+        if (mounted) setState(() {});
+      }).catchError((Object _) {});
+    }
+    if (!_startupsAsked) {
+      _startupsAsked = true;
+      engine.api.hqList('startups').then((list) {
+        hqCacheFor(engine.api).startups = list;
+        if (mounted) setState(() {});
+      }).catchError((Object _) {});
+    }
+    final id = _startupId;
+    if (id == null) return;
+    try {
+      final list = await engine.api.hqList('projects', {'startup_id': id});
+      if (mounted && id == _startupId) setState(() => _projects = list);
+    } catch (_) {
+      // the current project stays selected
+    }
+  }
+
+  List<HqRecord> get _startups => hqCacheFor(engine.api).startups ?? const [];
+
+  /// A new startup task with no list picked goes into the startup's own list (chosen by the server).
+  bool get _autoList => _isNew && _kind == 'task' && _startupId != null && !_listPicked && widget.draft?['list_id'] == null;
+
+  String get _shownStatus {
+    if (_status != null) return _status!;
+    final was = widget.entry?.workStatus ?? widget.draft?['work_status'] as String?;
+    if (_done) return was == 'cancelled' ? 'cancelled' : 'completed';
+    return was == null || was == 'completed' || was == 'cancelled' ? 'todo' : was;
+  }
+
+  List<String> get _labelList => _labels.text.split(',').map((x) => x.trim()).where((x) => x.isNotEmpty).toSet().toList();
+
+  /// Startup HQ fields of a new task: only those that have a value.
+  Map<String, dynamic> _hqValues() {
+    if (_kind != 'task') return {};
+    return {
+      'startup_id': ?_startupId,
+      'project_id': ?(_startupId == null ? null : _projectId),
+      if (_startupId != null && _shownStatus != 'todo') 'work_status': _shownStatus,
+      'priority': ?_priority,
+      'planned_start': ?_plannedStart,
+      if (_labelList.isNotEmpty) 'labels': _labelList,
+    };
+  }
+
+  /// Only what changed, so saving an ordinary task sends what it always did.
+  Map<String, dynamic> _hqChanges(Entry e) {
+    if (_kind != 'task') return {};
+    final project = _startupId == null ? null : _projectId;
+    return {
+      if (_startupId != e.startupId) 'startup_id': _startupId,
+      if (project != e.projectId) 'project_id': project,
+      if (_startupId != null && _status != null && _status != e.workStatus) 'work_status': _status,
+      if (_priority != e.priority) 'priority': _priority,
+      if (_plannedStart != e.plannedStart) 'planned_start': _plannedStart,
+      if (_labels.text != e.labels.join(', ')) 'labels': _labelList,
+    };
   }
 
   @override
@@ -127,6 +214,7 @@ class _EntryEditorState extends State<EntryEditor> {
     _title.dispose();
     _location.dispose();
     _notes.dispose();
+    _labels.dispose();
     super.dispose();
   }
 
@@ -134,7 +222,7 @@ class _EntryEditorState extends State<EntryEditor> {
     final b = <String, dynamic>{
       'kind': _kind,
       'title': _title.text.trim(),
-      'list_id': _listId,
+      'list_id': _autoList ? null : _listId,
       'location': _location.text.trim().isEmpty ? null : _location.text.trim(),
       'notes': _notes.text.trim().isEmpty ? null : _notes.text.trim(),
       'color': _color,
@@ -177,6 +265,9 @@ class _EntryEditorState extends State<EntryEditor> {
       final loc = location(_tz) ?? localZone;
       if (fromWall(_endDate, _endTime, loc).isBefore(fromWall(_startDate, _startTime, loc))) return _snack('The end is before the start');
     }
+    if (_kind == 'task' && (_labelList.length > 10 || _labelList.any((l) => l.length > 40))) {
+      return _snack('Up to 10 labels, 40 characters each');
+    }
     var mode = 'all';
     if (_repeating) {
       final m = await askScope(context, 'Save changes to');
@@ -189,11 +280,17 @@ class _EntryEditorState extends State<EntryEditor> {
     if (e == null) {
       await engine.create({
         ...body,
+        ..._hqValues(),
         if (widget.draft?['source_item_id'] != null) 'source_item_id': widget.draft!['source_item_id'],
         if (widget.draft?['parent_id'] != null) 'parent_id': widget.draft!['parent_id'],
       });
     } else if (mode == 'all') {
-      final patch = {...body, if (_kind == 'task') 'completed': _done};
+      final hq = _hqChanges(e);
+      final patch = {...body, if (_kind == 'task') 'completed': _done, ...hq};
+      // "Cancelled" closes a task without finishing it: no done tick, so no next copy of a repeating one.
+      if (hq['work_status'] == 'cancelled') patch.remove('completed');
+      // Not sent yet and filed by the server: naming the stand-in list would move it out of the startup's list.
+      if (e.version == 0 && e.startupId != null && !_listPicked) patch.remove('list_id');
       final o = widget.occurrence;
       if (_repeating && o != null) {
         // "All events": shift the whole series (and its skipped dates) by how far this occurrence moved.
@@ -216,12 +313,12 @@ class _EntryEditorState extends State<EntryEditor> {
       }
       await engine.update(e, patch);
     } else if (mode == 'this') {
-      await engine.create({...body, 'rrule': null});
+      await engine.create({...body, ..._hqValues(), 'rrule': null});
       await engine.update(e, {'exdates': {...e.exdates, widget.occurrence!.key}.toList()});
     } else {
       final o = widget.occurrence!;
       final split = splitSeries(e, occurrenceDate(e, key: o.key, start: o.start), _rrule);
-      await engine.create({...body, 'rrule': split.newRule, 'exdates': split.newExdates});
+      await engine.create({...body, ..._hqValues(), 'rrule': split.newRule, 'exdates': split.newExdates});
       if (split.oldRule == null) {
         await engine.remove(e);
       } else {
@@ -340,6 +437,11 @@ class _EntryEditorState extends State<EntryEditor> {
     final c = Theme.of(context).colorScheme;
     final lists = _kind == 'event' ? engine.calendars : engine.taskLists;
     if (_listId != null && !lists.any((l) => l.id == _listId)) _listId = engine.defaultListId(_kind);
+    var listValue = _listId;
+    if (_autoList) {
+      final own = _startups.where((s) => s.id == _startupId).firstOrNull?.text('list_id');
+      listValue = lists.any((l) => l.id == own) ? own : '';
+    }
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(icon: const Icon(Icons.close), tooltip: 'Close', onPressed: () => Navigator.pop(context)),
@@ -366,6 +468,8 @@ class _EntryEditorState extends State<EntryEditor> {
               _listId = engine.defaultListId(_kind);
               if (_kind == 'event') _hasDate = true;
               if (_isNew) _reminders = List.of(_kind == 'event' ? engine.prefs.defaultEventReminders : engine.prefs.defaultTaskReminders);
+              if (_kind == 'task') _loadHq();
+              _listPicked = false;
             }),
           ),
           const SizedBox(height: 12),
@@ -423,10 +527,23 @@ class _EntryEditorState extends State<EntryEditor> {
             const Divider(),
           ],
           DropdownButtonFormField<String>(
-            initialValue: _listId,
+            key: ValueKey('list-$_kind-$listValue-${lists.length}'),
+            initialValue: listValue,
+            isExpanded: true,
             decoration: InputDecoration(labelText: _kind == 'event' ? 'Calendar' : 'List', prefixIcon: const Icon(Icons.folder_outlined)),
-            items: [for (final l in lists) DropdownMenuItem(value: l.id, child: Row(children: [ColorDot(hex: l.color), const SizedBox(width: 8), Text(l.name)]))],
-            onChanged: (v) => setState(() => _listId = v),
+            items: [
+              if (listValue == '') const DropdownMenuItem(value: '', child: Text('The startup’s own list')),
+              for (final l in lists)
+                DropdownMenuItem(
+                  value: l.id,
+                  child: Row(children: [ColorDot(hex: l.color), const SizedBox(width: 8), Expanded(child: Text(l.name, overflow: TextOverflow.ellipsis))]),
+                ),
+            ],
+            onChanged: (v) => setState(() {
+              if (v == '') return;
+              _listId = v;
+              _listPicked = true;
+            }),
           ),
           const SizedBox(height: 12),
           TextField(controller: _location, decoration: const InputDecoration(labelText: 'Location', prefixIcon: Icon(Icons.place_outlined))),
@@ -462,11 +579,101 @@ class _EntryEditorState extends State<EntryEditor> {
             const SizedBox(height: 8),
             SwitchListTile(contentPadding: EdgeInsets.zero, secondary: const Icon(Icons.star_outline), title: const Text('Starred'), value: _starred, onChanged: (v) => setState(() => _starred = v)),
             if (!_isNew)
-              SwitchListTile(contentPadding: EdgeInsets.zero, secondary: const Icon(Icons.task_alt), title: const Text('Done'), value: _done, onChanged: (v) => setState(() => _done = v)),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                secondary: const Icon(Icons.task_alt),
+                title: const Text('Done'),
+                value: _done,
+                onChanged: (v) => setState(() {
+                  _done = v;
+                  _status = null;
+                }),
+              ),
+            const Divider(),
+            ..._hqRows(),
           ],
         ],
       ),
     );
+  }
+
+  /// Startup, project, status, priority, planned start and labels of a task.
+  List<Widget> _hqRows() {
+    final cache = hqCacheFor(engine.api);
+    final statuses = cache.schema?.taskStatuses ?? fallbackTaskStatuses;
+    final priorities = cache.schema?.priorities ?? fallbackPriorities;
+    Widget pick(String key, String label, IconData icon, String? value, List<(String, String)> options, ValueChanged<String?> onChanged) {
+      final shown = value ?? '';
+      return Padding(
+        padding: const EdgeInsets.only(top: 12),
+        child: DropdownButtonFormField<String>(
+          key: ValueKey('$key-$shown-${options.length}'),
+          initialValue: shown,
+          isExpanded: true,
+          decoration: InputDecoration(labelText: label, prefixIcon: Icon(icon)),
+          items: [for (final (v, text) in options) DropdownMenuItem(value: v, child: Text(text, overflow: TextOverflow.ellipsis))],
+          onChanged: (v) => setState(() => onChanged(v == '' ? null : v)),
+        ),
+      );
+    }
+
+    List<(String, String)> records(List<HqRecord> list, String? current, String unknown) => [
+          ('', 'None'),
+          for (final r in list) (r.id, r.text('name')),
+          if (current != null && !list.any((r) => r.id == current)) (current, unknown),
+        ];
+
+    return [
+      pick('startup', 'Startup', Icons.rocket_launch_outlined, _startupId, records(_startups, _startupId, 'Current startup'), (v) {
+        if (v == _startupId) return;
+        _startupId = v;
+        _projectId = null;
+        _projects = const [];
+        _loadHq();
+      }),
+      if (_startupId != null) ...[
+        pick('project', 'Project', Icons.account_tree_outlined, _projectId, records(_projects, _projectId, 'Current project'), (v) => _projectId = v),
+        pick('status', 'Status', Icons.flag_circle_outlined, _shownStatus, [for (final o in statuses) (o.value, o.label)], (v) {
+          _status = v;
+          _done = v == 'completed' || v == 'cancelled';
+        }),
+      ],
+      pick('priority', 'Priority', Icons.priority_high, _priority, [('', 'None'), for (final o in priorities) (o.value, o.label)], (v) => _priority = v),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: const Icon(Icons.play_circle_outline),
+        title: Text(_plannedStart == null ? 'Planned start' : 'Starts ${_fmtDate(_plannedStart!)}'),
+        trailing: _plannedStart == null ? null : IconButton(tooltip: 'Clear planned start', icon: const Icon(Icons.close), onPressed: () => setState(() => _plannedStart = null)),
+        onTap: _pickPlannedStart,
+      ),
+      TextField(controller: _labels, decoration: const InputDecoration(labelText: 'Labels', helperText: 'Separate with commas', prefixIcon: Icon(Icons.label_outline))),
+      ?_hqExtras(),
+    ];
+  }
+
+  /// Notes and documents of a startup task the server already knows about.
+  Widget? _hqExtras() {
+    final e = widget.entry;
+    final cache = hqCacheFor(engine.api);
+    final startupId = e?.startupId;
+    final schema = cache.schema;
+    final sync = cache.sync;
+    if (e == null || e.version == 0 || startupId == null || schema == null || sync == null) return null;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.forum_outlined),
+      title: const Text('Notes & documents'),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => HqExtrasScreen(env: HqEnv(api: engine.api, planner: engine, sync: sync, schema: schema), startupId: startupId, entity: 'task', entityId: e.id, linkKey: 'entry_id', title: e.title),
+      )),
+    );
+  }
+
+  Future<void> _pickPlannedStart() async {
+    final cur = parseDate(_plannedStart ?? _startDate);
+    final d = await showDatePicker(context: context, initialDate: DateTime(cur.year, cur.month, cur.day), firstDate: DateTime(2000), lastDate: DateTime(2100));
+    if (d != null && mounted) setState(() => _plannedStart = makeDate(d.year, d.month, d.day));
   }
 
   Widget _dateRow(String label, bool start) {
