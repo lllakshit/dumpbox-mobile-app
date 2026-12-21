@@ -1,13 +1,15 @@
 import 'package:flutter/material.dart';
 
+import '../agents/ui/agents_screen.dart';
 import '../api.dart';
+import '../graph/ui/graph_screen.dart';
 import '../hq/ui/hq_home_screen.dart';
 import '../models.dart';
 import '../planner/planner_engine.dart';
 import '../sync_engine.dart';
 import 'feed_screen.dart';
 
-/// Startup HQ, smart views, pinned/starred/archive/trash, collections and tags.
+/// Startup HQ, Agents, Graph, smart views, pinned/starred/archive/trash, collections and tags.
 class BrowseScreen extends StatefulWidget {
   const BrowseScreen({super.key, required this.engine, required this.planner});
   final SyncEngine engine;
@@ -73,6 +75,22 @@ class _BrowseScreenState extends State<BrowseScreen> {
           padding: const EdgeInsets.fromLTRB(16, 18, 16, 6),
           child: Text(t.toUpperCase(), style: TextStyle(fontSize: 12, letterSpacing: 0.8, fontWeight: FontWeight.w600, color: c.onSurfaceVariant)),
         );
+    // The same card as Startup HQ, for the other places that open their own screen.
+    Widget card({required IconData icon, required String title, required String subtitle, required Widget Function() open}) => Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+          child: Card(
+            color: c.primaryContainer,
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              leading: Icon(icon, color: c.onPrimaryContainer),
+              title: Text(title, style: TextStyle(fontWeight: FontWeight.w700, color: c.onPrimaryContainer)),
+              subtitle: Text(subtitle, style: TextStyle(color: c.onPrimaryContainer)),
+              trailing: Icon(Icons.chevron_right, color: c.onPrimaryContainer),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => open())),
+            ),
+          ),
+        );
     final icons = {
       ItemType.note: Icons.notes,
       ItemType.link: Icons.link,
@@ -101,6 +119,18 @@ class _BrowseScreenState extends State<BrowseScreen> {
                   onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => HqHomeScreen(api: widget.engine.api, planner: widget.planner, sync: widget.engine))),
                 ),
               ),
+            ),
+            card(
+              icon: Icons.smart_toy_outlined,
+              title: 'Agents',
+              subtitle: 'They watch the web for you and suggest tasks and events',
+              open: () => AgentsScreen(api: widget.engine.api, planner: widget.planner),
+            ),
+            card(
+              icon: Icons.hub_outlined,
+              title: 'Graph',
+              subtitle: 'How your notes, tags, tasks and updates connect',
+              open: () => GraphScreen(api: widget.engine.api, planner: widget.planner, sync: widget.engine),
             ),
             header('Smart views'),
             for (final t in ItemType.values) ListTile(leading: Icon(icons[t]), title: Text(t.label), onTap: () => _open(TypeView(t))),
